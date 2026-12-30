@@ -228,6 +228,7 @@ dependencies = [
  "chrono",
  "recordy-engine",
  "rune",
+ "rune-notify",
  "serde",
  "serde_json",
  "windows",
@@ -553,6 +554,19 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=30b96828954d5882cab73bfe4aecc83af979a3a8#30b96828954d5882cab73bfe4aecc83af979a3a8"
 dependencies = [
  "rune-alloc",
+]
+
+[[package]]
+name = "rune-notify"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=30b96828954d5882cab73bfe4aecc83af979a3a8#30b96828954d5882cab73bfe4aecc83af979a3a8"
+dependencies = [
+ "js-sys",
+ "rune-core",
+ "rune-dbus",
+ "rune-objc",
+ "rune-win32",
+ "wasm-bindgen",
 ]
 
 [[package]]

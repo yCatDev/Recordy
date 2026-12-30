@@ -7,6 +7,7 @@ use crate::gpu::Gpu;
 use std::path::Path;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::core::{GUID, HSTRING, Interface};
 
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
@@ -76,6 +77,8 @@ fn read(reader: &IMFSourceReader, stream: u32) -> Result<Read> {
 pub struct Pictures {
     reader: IMFSourceReader,
     stream: u32,
+    /// Windows counts from the first decoding time, a few pictures before the first shown one.
+    lead: f64,
 }
 
 impl Pictures {
@@ -87,7 +90,20 @@ impl Pictures {
             reader.SetStreamSelection(stream, true)?;
             reader.SetCurrentMediaType(stream, None, &wanted(&MFMediaType_Video, &MFVideoFormat_NV12)?)?;
         }
-        Ok(Self { reader, stream })
+        let mut pictures = Self { reader, stream, lead: 0.0 };
+        let mut first = None;
+        while first.is_none() && pictures.next(&mut |time, _, _| Ok(first = Some(time)))? {}
+        pictures.seek(0.0)?;
+        // A longer time is a video that really starts later than its sound.
+        pictures.lead = first.filter(|t| (0.0..0.25).contains(t)).unwrap_or(0.0);
+        Ok(pictures)
+    }
+
+    /// Goes to the last key picture before a moment. The next picture may come before that moment.
+    pub fn seek(&mut self, seconds: f64) -> Result<()> {
+        let at = PROPVARIANT::from(((seconds.max(0.0) + self.lead) * SECOND) as i64);
+        // SAFETY: plain COM call with live objects; a null format means units of 100 ns.
+        Ok(unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &at)? })
     }
 
     /// The next picture: its time in seconds, and where it lies on the GPU while `f` runs.
@@ -107,7 +123,7 @@ impl Pictures {
                     buffer.GetResource(&ID3D11Texture2D::IID, (&raw mut texture).cast())?;
                     (texture.ok_or_else(|| Error("The picture is not on the graphics card.".into()))?, buffer.GetSubresourceIndex()?)
                 };
-                f(time, &texture, slice)?;
+                f(time - self.lead, &texture, slice)?;
                 Ok(true)
             }
         }

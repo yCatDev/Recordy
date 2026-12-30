@@ -16,7 +16,7 @@ pub const MIX: &str = "Mix";
 pub const VOICE: &str = "Voice";
 pub const SOUND: &str = "Computer sound";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Codec {
     H264 { width: u16, height: u16, sps: Vec<u8>, pps: Vec<u8> },
     /// AAC-LC, 48 kHz, stereo. `delay` is the encoder's priming, in samples.
@@ -469,10 +469,30 @@ impl Recording {
 
 // --- a web copy ----------------------------------------------------------------------------
 
-/// Writes a finished MP4 with its index first. Sample offsets in `tracks` point into `data`.
-pub fn write_web(path: &Path, data: &mut File, mut tracks: Vec<Track>) -> io::Result<()> {
+/// Writes a finished MP4 with its index first. With each track comes its data: the samples one
+/// after another. Their offsets are set here.
+pub fn write_web(path: &Path, tracks: Vec<(Track, Box<dyn Read>)>) -> io::Result<()> {
+    let (mut tracks, mut data): (Vec<_>, Vec<_>) = tracks.into_iter().unzip();
+    // Half a second of each track in turn, so that a player need not jump through the file.
+    let mut plan = Vec::new();
+    let mut next = vec![0; tracks.len()];
+    let mut at = 0;
+    for half in 1.. {
+        for (i, t) in tracks.iter_mut().enumerate() {
+            let until = half * i64::from(t.timescale) / 2;
+            let from = at;
+            while let Some(s) = t.samples.get_mut(next[i]).filter(|s| s.dts < until) {
+                s.offset = at;
+                at += u64::from(s.size);
+                next[i] += 1;
+            }
+            plan.push((i, at - from));
+        }
+        if tracks.iter().zip(&next).all(|(t, n)| *n == t.samples.len()) {
+            break;
+        }
+    }
     let head = ftyp();
-    let size = data.seek(SeekFrom::End(0))?;
     let start = (head.len() + moov(&tracks, true).len() + 16) as u64;
     for t in &mut tracks {
         t.samples.iter_mut().for_each(|s| s.offset += start);
@@ -481,10 +501,13 @@ pub fn write_web(path: &Path, data: &mut File, mut tracks: Vec<Track>) -> io::Re
     out.write_all(&head)?;
     out.write_all(&moov(&tracks, true))?;
     let mut b = Boxes::new();
-    b.u32(1).raw(b"mdat").u64(size + 16);
+    b.u32(1).raw(b"mdat").u64(at + 16);
     out.write_all(&b.0)?;
-    data.seek(SeekFrom::Start(0))?;
-    io::copy(data, &mut out)?;
+    for (i, size) in plan {
+        if io::copy(&mut data[i].by_ref().take(size), &mut out)? != size {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+    }
     out.flush()
 }
 
@@ -718,21 +741,26 @@ mod tests {
     }
 
     #[test]
-    fn a_web_copy_has_its_index_first() {
-        let (path, body) = (temp("web.mp4"), temp("web.part"));
-        std::fs::write(&body, [7; 300]).unwrap();
-        let mut t = video();
-        t.samples = (0..3).map(|i| Sample { offset: i * 100, size: 100, dts: i as i64, pts: i as i64, key: i == 0 }).collect();
-        t.end = 3;
-        write_web(&path, &mut File::open(&body).unwrap(), vec![t]).unwrap();
+    fn a_web_copy_has_its_index_first_and_its_tracks_side_by_side() {
+        let path = temp("web.mp4");
+        // Two seconds of each: 120 pictures, and 94 pieces of sound.
+        let samples = |n: i64, step: i64, size| (0..n).map(|i| Sample { offset: 0, size, dts: i * step, pts: i * step, key: i == 0 }).collect();
+        let (mut picture, mut voice) = (video(), sound(MIX));
+        (picture.samples, picture.end) = (samples(120, 1, 100), 120);
+        (voice.samples, voice.end) = (samples(94, 1024, 20), 96_000);
+        let data = |of: u8, size: usize| Box::new(io::Cursor::new(vec![of; size])) as Box<dyn Read>;
+        write_web(&path, vec![(picture, data(7, 12_000)), (voice, data(8, 94 * 20))]).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         let find = |kind: &[u8]| bytes.windows(4).position(|w| w == kind).unwrap();
         assert!(find(b"moov") < find(b"mdat"));
+        // The first chunks of the picture: half a second each, with the sound between them.
         let at = find(b"co64") + 12;
-        let offset = u64::from_be_bytes(bytes[at..at + 8].try_into().unwrap()) as usize;
-        assert_eq!(bytes[offset..], [7; 300]);
+        let chunk = |i: usize| u64::from_be_bytes(bytes[at + 8 * i..at + 8 * i + 8].try_into().unwrap()) as usize;
+        assert_eq!(bytes[chunk(0)..chunk(0) + 3000], [7; 3000]);
+        assert_eq!(bytes[chunk(0) + 3000..chunk(1)], [8; 24 * 20]);
+        assert_eq!(bytes[chunk(1)], 7);
+        assert_eq!(probe(&path).unwrap().seconds, 2.0);
         std::fs::remove_file(path).unwrap();
-        std::fs::remove_file(body).unwrap();
     }
 
     #[test]

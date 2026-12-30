@@ -77,6 +77,18 @@ impl Edit {
         Some((t - gone) / self.speed)
     }
 
+    /// The moment of the original that lands at `t` of the result: `place` the other way round.
+    pub fn origin(&self, t: f64) -> f64 {
+        let mut at = t * self.speed;
+        for &(from, to) in &self.cuts {
+            if at < from {
+                break;
+            }
+            at += to - from;
+        }
+        at
+    }
+
     /// The end of the cut that `t` is in: where playback goes on.
     pub fn skip(&self, t: f64) -> Option<f64> {
         self.cuts.iter().find(|c| t >= c.0 && t < c.1).map(|c| c.1)
@@ -105,6 +117,7 @@ mod tests {
         assert_eq!(e.place(1.0), Some(0.5));
         assert_eq!(e.place(3.0), None);
         assert_eq!(e.place(6.0), Some(2.0));
+        assert_eq!([e.origin(0.5), e.origin(1.0), e.origin(2.0)], [1.0, 4.0, 6.0]);
         assert_eq!(e.skip(2.0), Some(4.0));
         assert_eq!(e.skip(4.0), None);
     }

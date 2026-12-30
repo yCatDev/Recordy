@@ -6,6 +6,7 @@ A small screen recorder for Windows. It records one area of the screen and makes
 
 - **One frame, one panel.** Start Recordy, and the frame is on the screen. Drag its corners to resize it, and its sides or the panel to move it. Press F9 to record, and F9 again to stop.
 - **Two files.** The original stays in a folder of your choice. A web copy, 4 to 5 times smaller in our tests, is made at once and lands in the clipboard.
+- **Work in the background.** You can close the panel, record again or quit while a web copy is being made. A notification tells you when it is ready. If you quit, Recordy finishes the copy first and then closes.
 - **Hardware encoding.** Capture, encoding and export stay on the NVIDIA graphics card (NVENC). There is no FFmpeg inside.
 - **Drawing.** A pen, an arrow and a box, right over what you record.
 - **Simple editing.** Cut parts out, make the video faster, and mute the voice or the computer's sound. The original never changes.
@@ -48,7 +49,7 @@ In the list of videos, Space plays, the arrows jump by 5 seconds (1 with Shift),
 
 An original is H.264 with up to three sound tracks: the mix of both sources, which players play, then the voice alone and the computer's sound alone, which the editor uses. It is written in fragments, so after a crash it still plays up to the last second.
 
-A web copy is H.264 (High, BT.709) and AAC, with its index first, so it starts to play before it is downloaded.
+A web copy is H.264 (High, BT.709) and AAC, with its index first, so it starts to play before it is downloaded. The export encodes up to three parts of the video at once, because one encoder session cannot keep a newer graphics card busy. On an RTX 5070 Ti, a recording of 9 minutes at 1506 × 1122 takes about 46 seconds.
 
 Settings and edits are in `%APPDATA%\Recordy`.
 

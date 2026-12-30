@@ -27,7 +27,11 @@ pub fn view(ui: &Ui, _: &mut Cx<Ui>) -> El {
 
 pub fn poll(ui: &mut Ui, _: f64, tx: &mut Tx) -> bool {
     let mut m = ui.0.borrow_mut();
-    let Some(o) = &mut m.library.opened else { return false };
+    let making = !m.jobs.is_empty();
+    if making {
+        tx.wake_after(Duration::from_millis(250));
+    }
+    let Some(o) = &mut m.library.opened else { return making };
     if !o.ready && !matches!(o.player.state(), PlayerState::Loading) {
         // The sound tracks are known only now. Once: each change wakes this window again.
         o.ready = true;
@@ -38,7 +42,7 @@ pub fn poll(ui: &mut Ui, _: f64, tx: &mut Tx) -> bool {
         o.follow();
         tx.wake_after(Duration::from_millis(33));
     }
-    moving
+    moving || making
 }
 
 pub fn on_key(ui: &mut Ui, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -106,7 +110,12 @@ fn list_row(ui: &Ui, i: usize) -> El {
         picture = picture.pixels_fit(p.pixels(), SurfaceFit::Fill);
     }
     let time = v.at.format("%H:%M").to_string();
-    let edited = if m.edits.is_edited(&v.path) { " · edited" } else { "" };
+    // A percentage while its web copy is being made.
+    let edited = match m.jobs.iter().rfind(|j| j.original == v.path) {
+        Some(job) => format!(" · {}%", job.progress.percent()),
+        None if m.edits.is_edited(&v.path) => " · edited".into(),
+        None => String::new(),
+    };
     let about = format!("{} · {}{edited}", clock(v.info.seconds), megabytes(v.bytes));
     let path = v.path.clone();
     el().w_full().pb(2.0).child(

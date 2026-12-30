@@ -12,6 +12,7 @@ repository = "https://github.com/yCatDev/Recordy"
 [workspace.dependencies]
 # Rune has no releases. This revision is the one Recordy is built and tested with.
 rune = { git = "https://github.com/anomalyco/rune", rev = "30b96828954d5882cab73bfe4aecc83af979a3a8", default-features = false }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "30b96828954d5882cab73bfe4aecc83af979a3a8" }
 recordy-engine = { path = "crates/engine" }
 
 [profile.dev]

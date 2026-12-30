@@ -149,7 +149,7 @@ fn panels(m: &Model) -> El {
         Phase::Live { recorder, paused } => controls(m, Some((recorder, *paused))),
         Phase::Making { original, progress } => match original {
             None => message("Saving the original", "One moment."),
-            Some(o) => making(o.bytes, progress.percent()),
+            Some(o) => making(m, o.bytes, progress.percent()),
         },
         Phase::Done { bytes, .. } => done(m, *bytes),
         Phase::Failed { why, original } => failed(m, why, original.is_some()),
@@ -263,12 +263,15 @@ fn message(first: &str, second: &str) -> El {
     capsule("message").px(10.0).child(two_lines(first, second))
 }
 
-fn making(bytes: u64, percent: u32) -> El {
+fn making(m: &Model, bytes: u64, percent: u32) -> El {
     capsule("making")
         .clip_rounded(16.0)
-        .child(two_lines("Making the web copy", format!("Original saved, {}", megabytes(bytes))).w(250.0))
+        .child(two_lines("Making the web copy", format!("Original saved, {}. You can close this.", megabytes(bytes))).w(290.0))
         .child(el().w(56.0).pr(10.0).items_end().child(text(format!("{percent}%")).font(MONO).color(TEXT).nowrap()))
-        .child(el().pin(Some(0.0), None, None, Some(0.0)).h(3.0).w(320.0 * percent as f32 / 100.0).fill(TEXT))
+        .child(divider())
+        .child(pill("new", "New", m.settings.keys.shown(Action::Record), false, RED).on_press(act(|m, _| m.record_key())))
+        .child(tool("close", "Close. A notification comes when the copy is ready.", &icons::CLOSE, TEXT).on_press(act(|m, _| m.close_panel())))
+        .child(el().pin_frac(Some(0.0), None, None, Some(0.0)).h(3.0).w_frac(percent as f32 / 100.0).fill(TEXT))
 }
 
 fn done(m: &Model, bytes: [u64; 2]) -> El {
@@ -314,10 +317,7 @@ fn done(m: &Model, bytes: [u64; 2]) -> El {
         })))
         .child(divider())
         .child(pill("new", "New", m.settings.keys.shown(Action::Record), false, RED).on_press(act(|m, _| m.record_key())))
-        .child(tool("close", "Close", &icons::CLOSE, TEXT).on_press(act(|m, _| {
-            m.phase = Phase::Ready;
-            m.hide_frame();
-        })))
+        .child(tool("close", "Close", &icons::CLOSE, TEXT).on_press(act(|m, _| m.close_panel())))
 }
 
 fn failed(m: &Model, why: &str, saved: bool) -> El {

@@ -139,6 +139,11 @@ impl Feed {
         crate::mp4::parameter_sets(&self.encoder.parameter_sets()?).ok_or_else(|| Error("NVENC gave no parameter sets.".into()))
     }
 
+    /// How many places the encoder may hold a picture back.
+    pub fn reorder(&self) -> usize {
+        self.encoder.b_frames() as usize
+    }
+
     /// Encodes a picture for tick `pts`.
     pub fn push(&mut self, gpu: &Gpu, picture: &Picture, pts: u64, out: &mut impl FnMut(Packet) -> Result<()>) -> Result<()> {
         let to = &self.ring[self.next];

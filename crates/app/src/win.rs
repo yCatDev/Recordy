@@ -2,14 +2,17 @@
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, POINT, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, POINT, PROPERTYKEY, WAIT_OBJECT_0};
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcessId, INFINITE, SetEvent, WaitForSingleObject};
+use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, IShellLinkW, SHFILEOPSTRUCTW, SHFileOperationW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId};
-use windows::core::{HSTRING, Interface, PCWSTR, w};
+use windows::core::{GUID, HSTRING, Interface, PCWSTR, w};
 
 /// The first Recordy gets `true`, and then `opened` runs each time another one is started. A
 /// later one tells the first to open, and gets `false`.
@@ -91,6 +94,9 @@ fn start_menu() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Microsoft\\Windows\\Start Menu\\Programs\\Recordy.lnk")
 }
 
+/// `System.AppUserModel.ID`: the name by which Windows knows a program.
+const APP_ID: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5 };
+
 /// Copies this program to the user's programs and puts it into the Start menu.
 pub fn install() -> Result<PathBuf, Box<dyn std::error::Error>> {
     let (from, to) = (std::env::current_exe()?, programs().join("Recordy.exe"));
@@ -106,6 +112,10 @@ pub fn install() -> Result<PathBuf, Box<dyn std::error::Error>> {
             link.SetPath(&HSTRING::from(to.as_path()))?;
             link.SetWorkingDirectory(&HSTRING::from(programs().as_path()))?;
             link.SetDescription(w!("Record an area of the screen"))?;
+            // Notifications and windows belong to this entry by the same name.
+            let store: IPropertyStore = link.cast()?;
+            store.SetValue(&APP_ID, &PROPVARIANT::from(crate::notices::id().as_str()))?;
+            store.Commit()?;
             link.cast::<IPersistFile>()?.Save(&HSTRING::from(start_menu().as_path()), true)
         };
         let made = link();
@@ -120,6 +130,8 @@ pub fn uninstall() -> std::io::Result<()> {
     if start_menu().exists() {
         std::fs::remove_file(start_menu())?;
     }
+    // SAFETY: plain call; the string outlives it. It fails when there were no notifications.
+    unsafe { _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(format!("Software\\Classes\\AppUserModelId\\{}", crate::notices::id()))) };
     let exe = programs().join("Recordy.exe");
     if exe.exists() { std::fs::remove_file(exe) } else { Ok(()) }
 }

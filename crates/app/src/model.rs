@@ -2,6 +2,7 @@
 
 use crate::geometry::{self, Grip, Rect};
 use crate::keys::{self, Hook};
+use crate::notices::{self, Notice};
 use crate::store::{Action, Edits, Settings, Size};
 use crate::ui::Ui;
 use crate::videos::{self, Row, Video};
@@ -11,7 +12,7 @@ use recordy_engine::audio::Microphone;
 use recordy_engine::{Edit, Finished, Options, Progress, Recorder, export};
 use rune::{
     AppHandle, ClipboardContent, Color, DisplayTarget, MediaSource, OverlayHandle, OverlayInput, Player, ShortcutId, ThumbnailPrecision, Thumbnails,
-    Tx,
+    Tray, Tx,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -118,6 +119,17 @@ impl Ink {
     }
 }
 
+/// A web copy that is being made. It goes on while every window is closed.
+pub struct Job {
+    pub original: PathBuf,
+    web: PathBuf,
+    edit: Edit,
+    size: Size,
+    /// The user asked for it in the list of videos. The first copy of a recording comes by itself.
+    asked: bool,
+    pub progress: Arc<Progress>,
+}
+
 /// The display that the frame is on.
 #[derive(Clone, Debug)]
 pub struct Screen {
@@ -172,6 +184,12 @@ pub struct Model {
     pub held: Option<(Grip, Rect)>,
     pub ink: Ink,
     pub library: Library,
+    pub jobs: Vec<Job>,
+    /// The user quit, and Recordy finishes the web copies first.
+    quitting: bool,
+    /// Notices that wait, so that they do not appear in a recording.
+    held_back: Vec<Notice>,
+    pub tray: Option<Tray>,
     pub microphones: Vec<Microphone>,
     /// The action whose new key the settings wait for.
     pub binding: Option<Action>,
@@ -190,6 +208,8 @@ pub struct Model {
 pub const INKS: [(&str, u32); 4] = [("Red", 0xFF5445), ("Yellow", 0xFFD23F), ("Blue", 0x3D8BFF), ("White", 0xFFFFFF)];
 pub const SPEEDS: [f64; 4] = [1.0, 1.5, 2.0, 4.0];
 const STRIP: usize = 8;
+/// The name of the notice that Recordy will quit.
+const QUITTING: &str = "quitting";
 pub const WAVE: usize = 160;
 
 impl Model {
@@ -205,6 +225,10 @@ impl Model {
             held: None,
             ink: Ink { on: false, tool: Tool::default(), color: 0, steps: Vec::new(), undone: Vec::new(), drawing: false },
             library: Library { videos: Vec::new(), rows: Vec::new(), pictures: HashMap::new(), opened: None, loaded: false, timeline: 0.0 },
+            jobs: Vec::new(),
+            quitting: false,
+            held_back: Vec::new(),
+            tray: None,
             microphones: Vec::new(),
             binding: None,
             key_error: None,
@@ -234,6 +258,7 @@ impl Model {
 
     /// Shows the frame on the display where the mouse is.
     pub fn show_frame(&mut self) {
+        self.stay();
         if matches!(self.phase, Phase::Done { .. } | Phase::Failed { .. }) {
             self.phase = Phase::Ready;
         }
@@ -320,7 +345,7 @@ impl Model {
         match self.phase {
             Phase::Ready => self.record(),
             Phase::Live { .. } => self.stop(),
-            Phase::Done { .. } | Phase::Failed { .. } => self.phase = Phase::Ready,
+            Phase::Done { .. } | Phase::Failed { .. } | Phase::Making { original: Some(_), .. } => self.phase = Phase::Ready,
             Phase::Starting | Phase::Making { .. } => {}
         }
     }
@@ -354,6 +379,11 @@ impl Model {
                     }
                     Err(why) => Phase::Failed { why, original: None },
                 };
+                if m.quitting {
+                    m.stop();
+                    m.hide_frame();
+                    m.quit_when_done();
+                }
             },
         );
     }
@@ -396,34 +426,175 @@ impl Model {
         self.bind_keys();
         self.work(
             move || recorder.stop().map_err(|e| e.to_string()),
-            move |m, answer, _| match answer {
-                Ok(original) => m.make_web(original, progress),
-                Err(why) => m.phase = Phase::Failed { why, original: None },
+            move |m, answer, _| {
+                match answer {
+                    Ok(original) => m.make_web(original, progress),
+                    Err(why) => m.phase = Phase::Failed { why, original: None },
+                }
+                m.held_back.drain(..).for_each(|n| notices::show(&n));
+                m.quit_when_done();
             },
         );
     }
 
     /// Makes the first web copy of a new recording.
     fn make_web(&mut self, original: Finished, progress: Arc<Progress>) {
-        self.phase = Phase::Making { original: Some(original.clone()), progress: progress.clone() };
+        let path = original.path.clone();
+        self.phase = Phase::Making { original: Some(original), progress: progress.clone() };
         self.scan();
-        let (web, size) = (self.settings.web_copy(&original.path), self.settings.size);
-        let (from, to) = (original.path.clone(), web.clone());
-        self.work(
-            move || make_copy(&from, &to, &Edit::default(), size, &progress),
-            move |m, answer, tx| match answer {
-                Ok(bytes) => {
-                    m.edits.made(&original.path, &Edit::default(), size);
-                    m.edits.save();
-                    if m.settings.copy {
-                        copy_file(tx, &web);
+        self.start_job(path, Edit::default(), false, progress);
+    }
+
+    /// Closes the panel. The web copy goes on, and a notice tells when it is ready.
+    pub fn close_panel(&mut self) {
+        self.phase = Phase::Ready;
+        self.hide_frame();
+    }
+
+    // --- web copies ------------------------------------------------------------------------
+
+    fn start_job(&mut self, original: PathBuf, edit: Edit, asked: bool, progress: Arc<Progress>) {
+        let (web, size) = (self.settings.web_copy(&original), self.settings.size);
+        self.jobs.push(Job { original: original.clone(), web: web.clone(), edit: edit.clone(), size, asked, progress: progress.clone() });
+        self.update_tray();
+        let same = progress.clone();
+        self.work(move || make_copy(&original, &web, &edit, size, &progress), move |m, answer, tx| m.end_job(&same, answer, tx));
+    }
+
+    fn end_job(&mut self, progress: &Arc<Progress>, answer: Result<u64, String>, tx: &mut Tx) {
+        let Some(i) = self.jobs.iter().position(|j| Arc::ptr_eq(&j.progress, progress)) else { return };
+        let job = self.jobs.remove(i);
+        // Cancelled: the video is gone, or a newer copy of it is on its way.
+        if job.progress.is_cancelled() {
+            self.leave_panel(&job);
+        } else {
+            let copied = answer.is_ok() && (job.asked || self.settings.copy);
+            if answer.is_ok() {
+                self.edits.made(&job.original, &job.edit, job.size);
+                self.edits.save();
+            }
+            if copied {
+                copy_file(tx, &job.web);
+            }
+            if !self.tell_windows(&job, &answer) {
+                self.tell(ready(&job, &answer, copied));
+            }
+        }
+        self.update_tray();
+        self.quit_when_done();
+    }
+
+    /// Shows the end of a job in the windows that wait for it. `false` when the user sees none.
+    fn tell_windows(&mut self, job: &Job, answer: &Result<u64, String>) -> bool {
+        let mut seen = false;
+        if let Some(o) = self.library.opened.as_mut().filter(|o| job.asked && o.path == job.original) {
+            o.saving = None;
+            o.copied = answer.is_ok();
+            o.error = answer.clone().err();
+            seen = win::in_front();
+        }
+        let Some(original) = self.leave_panel(job) else { return seen };
+        if !self.shown {
+            return seen;
+        }
+        self.phase = match answer {
+            Ok(bytes) => {
+                let picture = self.picture(&job.web, original.seconds.min(1.0) / 2.0, 200);
+                Phase::Done { original: original.path, web: job.web.clone(), bytes: [original.bytes, *bytes], picture }
+            }
+            Err(why) => Phase::Failed { why: why.clone(), original: Some(original.path) },
+        };
+        true
+    }
+
+    /// Makes the panel ready for a new recording if it shows this job. Gives the job's recording.
+    fn leave_panel(&mut self, job: &Job) -> Option<Finished> {
+        let Phase::Making { original: Some(original), progress } = &self.phase else { return None };
+        if !Arc::ptr_eq(progress, &job.progress) {
+            return None;
+        }
+        let original = original.clone();
+        self.phase = Phase::Ready;
+        Some(original)
+    }
+
+    fn tell(&mut self, notice: Notice) {
+        // While the screen is recorded, a notice would be in the video.
+        if matches!(self.phase, Phase::Starting | Phase::Live { .. }) {
+            self.held_back.push(notice);
+        } else {
+            notices::show(&notice);
+        }
+    }
+
+    // --- quitting --------------------------------------------------------------------------
+
+    /// Whether quitting now would lose something.
+    fn busy(&self) -> bool {
+        !self.jobs.is_empty() || matches!(self.phase, Phase::Starting | Phase::Live { .. } | Phase::Making { original: None, .. })
+    }
+
+    /// Closes every window, and quits as soon as the web copies are ready. A second time quits
+    /// at once.
+    pub fn quit(&mut self, tx: &mut Tx) {
+        self.stop();
+        if self.quitting || !self.busy() {
+            notices::remove(QUITTING);
+            tx.quit();
+            return;
+        }
+        self.quitting = true;
+        self.hide_frame();
+        if let Some(o) = &self.library.opened {
+            o.player.pause();
+        }
+        if let Some(handles) = &self.handles {
+            handles.app.close();
+        }
+        self.update_tray();
+        notices::show(&Notice {
+            name: QUITTING.into(),
+            title: "Recordy is finishing the web copy",
+            text: "Then it closes by itself.".into(),
+            video: None,
+        });
+    }
+
+    /// The user came back before Recordy quit.
+    fn stay(&mut self) {
+        if std::mem::take(&mut self.quitting) {
+            notices::remove(QUITTING);
+            self.update_tray();
+        }
+    }
+
+    fn quit_when_done(&self) {
+        if self.quitting && !self.busy() {
+            // A moment for the clipboard and the notice to reach Windows.
+            self.work(
+                || std::thread::sleep(std::time::Duration::from_secs(1)),
+                |m, (), tx| {
+                    if m.quitting && !m.busy() {
+                        notices::remove(QUITTING);
+                        tx.quit();
                     }
-                    let picture = m.picture(&web, original.seconds.min(1.0) / 2.0, 200);
-                    m.phase = Phase::Done { original: original.path, web, bytes: [original.bytes, bytes], picture };
-                }
-                Err(why) => m.phase = Phase::Failed { why, original: Some(original.path) },
-            },
-        );
+                },
+            );
+        }
+    }
+
+    pub fn update_tray(&self) {
+        let Some(tray) = &self.tray else { return };
+        tray.set_menu(crate::tray_menu(&self.settings, self.quit_words()));
+        tray.set_tooltip(if self.jobs.is_empty() { "Recordy" } else { "Recordy: making the web copy" });
+    }
+
+    fn quit_words(&self) -> &'static str {
+        match (self.quitting, self.jobs.is_empty()) {
+            (true, _) => "Quit now, without the web copy",
+            (false, false) => "Quit when the web copy is ready",
+            (false, true) => "Quit Recordy",
+        }
     }
 
     fn picture(&self, path: &Path, at: f64, size: u32) -> Thumbnails {
@@ -446,6 +617,7 @@ impl Model {
     // --- the list --------------------------------------------------------------------------
 
     pub fn open_library(&mut self, path: Option<PathBuf>) {
+        self.stay();
         if let Some(path) = path {
             self.open(&path);
         }
@@ -509,6 +681,7 @@ impl Model {
             strip = strip.waker(waker);
         }
         let (voice, sound) = info.lanes();
+        let saving = self.jobs.iter().find(|j| j.asked && j.original == path && !j.progress.is_cancelled()).map(|j| j.progress.clone());
         let opened = Opened {
             path: path.to_path_buf(),
             edit: self.edits.get(path),
@@ -519,7 +692,7 @@ impl Model {
             strip: strip.start(),
             waves: [voice.map(|_| Vec::new()), sound.map(|_| Vec::new())],
             lanes: [voice, sound],
-            saving: None,
+            saving,
             copied: false,
             error: None,
             ready: false,
@@ -578,36 +751,34 @@ impl Model {
             o.copied = true;
             return;
         }
-        let progress = Arc::new(Progress::default());
         o.player.pause();
         o.marked = None;
         o.error = None;
+        let (path, edit) = (o.path.clone(), o.edit.clone());
+        // The first copy of a new recording may be on its way already.
+        if let Some(job) = self.jobs.iter_mut().find(|j| j.original == path && j.edit == edit && j.size == size && !j.progress.is_cancelled()) {
+            job.asked = true;
+            o.saving = Some(job.progress.clone());
+            return;
+        }
+        let progress = Arc::new(Progress::default());
         o.saving = Some(progress.clone());
-        let (from, to, edit) = (o.path.clone(), web.clone(), o.edit.clone());
-        let (path, made) = (o.path.clone(), o.edit.clone());
-        self.work(
-            move || make_copy(&from, &to, &edit, size, &progress),
-            move |m, answer, tx| {
-                if answer.is_ok() {
-                    m.edits.made(&path, &made, size);
-                    m.edits.save();
-                    copy_file(tx, &web);
-                }
-                if let Some(o) = m.library.opened.as_mut().filter(|o| o.path == path) {
-                    o.saving = None;
-                    o.copied = answer.is_ok();
-                    o.error = answer.err();
-                }
-            },
-        );
+        self.cancel_jobs(&path);
+        self.start_job(path, edit, true, progress);
+    }
+
+    /// Stops making web copies of a video.
+    fn cancel_jobs(&self, original: &Path) {
+        self.jobs.iter().filter(|j| j.original == original).for_each(|j| j.progress.cancel());
     }
 
     /// Moves the open video and its web copy to the Recycle Bin.
     pub fn recycle(&mut self) {
         let Some(o) = self.library.opened.take_if(|o| o.saving.is_none()) else { return };
         let path = o.path.clone();
-        // The player holds the file open.
+        // The player and the web copy that is being made hold the file open.
         drop(o);
+        self.cancel_jobs(&path);
         self.library.pictures.remove(&path);
         let next = self.library.videos.iter().position(|v| v.path == path).and_then(|i| {
             let v = &self.library.videos;
@@ -849,6 +1020,19 @@ fn make_copy(from: &Path, to: &Path, edit: &Edit, size: Size, progress: &Progres
         std::fs::create_dir_all(folder).map_err(|e| format!("Recordy cannot use the folder {}: {e}", folder.display()))?;
     }
     export(from, to, edit, size.quality(), progress).map_err(|e| e.to_string())
+}
+
+/// What to say when a web copy ends and no window shows it.
+fn ready(job: &Job, answer: &Result<u64, String>, copied: bool) -> Notice {
+    let name = job.original.file_stem().unwrap_or_default().to_string_lossy();
+    let (title, text, web) = match answer {
+        Ok(bytes) => {
+            let next = if copied { "\nCopied. Press Ctrl+V in the chat." } else { "" };
+            ("The web copy is ready", format!("{name}, {}{next}", videos::megabytes(*bytes)), Some(job.web.clone()))
+        }
+        Err(why) => ("The web copy was not made", format!("{name}\n{why} The original is saved."), None),
+    };
+    Notice { name: format!("copy {name}"), title, text, video: Some((job.original.clone(), web)) }
 }
 
 fn copy_file(tx: &mut Tx, path: &Path) {

@@ -5,6 +5,7 @@
 mod geometry;
 mod keys;
 mod model;
+mod notices;
 #[cfg(feature = "preview")]
 mod preview;
 mod store;
@@ -71,6 +72,7 @@ fn overlay(level: OverlayLevel, hidden: bool, input: OverlayInput) -> OverlayOpt
 }
 
 fn run(hidden: bool) {
+    notices::register();
     let ui = Ui(Rc::new(RefCell::new(Model::new(Settings::load(), Edits::load()))));
     let first = ui.clone();
     let mut app = App::new_with(spec(), move || first).windowless().keep_running().allow_unmodified_shortcuts().on_close(|ui: &mut Ui, _: &mut Tx| {
@@ -99,7 +101,9 @@ fn run(hidden: bool) {
     if !win::first(open.clone()) {
         return;
     }
-    let _tray = tray(&handle, &ui.0.borrow().settings);
+    notices::listen(handle.clone());
+    let tray = tray(&handle, &ui.0.borrow().settings);
+    ui.0.borrow_mut().tray = tray;
     // Windows gives keys only to a program that already runs its event loop.
     handle.update(|ui, _| ui.0.borrow_mut().bind_keys());
     ui.0.borrow_mut().handles = Some(Handles { app: handle, frame, ink });
@@ -112,22 +116,9 @@ fn run(hidden: bool) {
 
 fn tray(app: &rune::AppHandle<Ui>, settings: &Settings) -> Option<Tray> {
     let icon = TrayIcon::from_png(include_bytes!("../assets/tray.png")).ok()?;
-    let mut open = TrayItem::action("open", "Open recording frame");
-    if let Ok(keys) = settings.keys.get(Action::Open).parse() {
-        open = open.key_equivalent(keys);
-    }
-    let menu = vec![
-        open,
-        TrayItem::action("videos", "Videos"),
-        TrayItem::Separator,
-        TrayItem::action("originals", "Originals folder"),
-        TrayItem::action("web", "Web copies folder"),
-        TrayItem::Separator,
-        TrayItem::action("settings", "Settings"),
-        TrayItem::action("quit", "Quit Recordy"),
-    ];
     let app = app.clone();
-    Tray::new(TraySpec::new("recordy", "Recordy", icon).tooltip("Recordy").menu(menu), move |event| {
+    let spec = TraySpec::new("recordy", "Recordy", icon).tooltip("Recordy").menu(tray_menu(settings, "Quit Recordy"));
+    Tray::new(spec, move |event| {
         let id = match event {
             TrayEvent::Activate { .. } => "open".to_string(),
             TrayEvent::Menu(id) => id,
@@ -141,6 +132,23 @@ fn tray(app: &rune::AppHandle<Ui>, settings: &Settings) -> Option<Tray> {
     .ok()
 }
 
+fn tray_menu(settings: &Settings, quit: &str) -> Vec<TrayItem> {
+    let mut open = TrayItem::action("open", "Open recording frame");
+    if let Ok(keys) = settings.keys.get(Action::Open).parse() {
+        open = open.key_equivalent(keys);
+    }
+    vec![
+        open,
+        TrayItem::action("videos", "Videos"),
+        TrayItem::Separator,
+        TrayItem::action("originals", "Originals folder"),
+        TrayItem::action("web", "Web copies folder"),
+        TrayItem::Separator,
+        TrayItem::action("settings", "Settings"),
+        TrayItem::action("quit", quit),
+    ]
+}
+
 fn pick(m: &mut Model, id: &str, tx: &mut Tx) {
     let folder = |path: &std::path::Path| {
         std::fs::create_dir_all(path).ok();
@@ -152,7 +160,7 @@ fn pick(m: &mut Model, id: &str, tx: &mut Tx) {
         "originals" => folder(&m.settings.originals),
         "web" => folder(&m.settings.web),
         "settings" => ui::preferences::open(m),
-        "quit" => tx.quit(),
+        "quit" => m.quit(tx),
         _ => {}
     }
 }
