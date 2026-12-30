@@ -2,11 +2,15 @@
 
 A small screen recorder for Windows. It records one area of the screen and makes a small MP4 that is ready to paste into a chat.
 
+![The recording frame with its panel, an arrow, a box and a circle drawn over a landscape](docs/frame.png)
+
 - **One frame, one panel.** Start Recordy, and the frame is on the screen. Drag its corners to resize it, and its sides or the panel to move it. Press F9 to record, and F9 again to stop.
 - **Two files.** The original stays in a folder of your choice. A web copy, 4 to 5 times smaller in our tests, is made at once and lands in the clipboard.
 - **Hardware encoding.** Capture, encoding and export stay on the NVIDIA graphics card (NVENC). There is no FFmpeg inside.
 - **Drawing.** A pen, an arrow and a box, right over what you record.
 - **Simple editing.** Cut parts out, make the video faster, and mute the voice or the computer's sound. The original never changes.
+
+![The list of videos and the editor, with one part cut out and another selected](docs/editor.png)
 
 ## Requirements
 
@@ -33,6 +37,8 @@ cargo build --release
 | F8 | Starts and stops drawing | While the frame is open |
 
 You can change all of them in the settings. In the list of videos, Space plays, the arrows jump by 5 seconds (1 with Shift), Delete cuts the selected part, and Ctrl+C copies the web file.
+
+<img src="docs/settings.png" width="420" alt="The settings: folders, web copy, microphone, keys and behavior">
 
 ## The files
 

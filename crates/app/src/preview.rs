@@ -1,13 +1,17 @@
 //! Scenes for looking at each window without a screen, with the `preview` feature:
 //! `cargo run --features preview -- --snap out.png --scene drawing --size 1440x900`.
+//!
+//! The scenes show nothing of this computer except the folder of videos that the settings name.
+//! `RECORDY_BACKDROP` may name a file of 2880 by 1800 RGBA pixels to lie behind the frame.
 
 use crate::model::{Phase, Stroke, Tool};
 use crate::ui::{self, Ui, rgb};
 use crate::{store::Edits, videos};
 use chrono::Local;
 use recordy_engine::Finished;
-use rune::{Cx, El, el};
-use std::cell::Cell;
+use recordy_engine::audio::Microphone;
+use rune::{Cx, El, Pixels, SurfaceFit, el};
+use std::cell::{Cell, LazyCell};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -18,6 +22,11 @@ enum Window {
 }
 
 thread_local!(static WINDOW: Cell<Window> = const { Cell::new(Window::Library) });
+
+thread_local!(static BACKDROP: LazyCell<Option<Pixels>> = const { LazyCell::new(|| {
+    let rgba = std::fs::read(std::env::var_os("RECORDY_BACKDROP")?).ok()?;
+    (rgba.len() == 2880 * 1800 * 4).then(|| Pixels::from_rgba(2880, 1800, rgba))
+}) });
 
 pub const SCENES: &[(&str, fn(&mut Ui))] = &[
     ("library", |ui| list(ui, false)),
@@ -34,7 +43,8 @@ pub const SCENES: &[(&str, fn(&mut Ui))] = &[
     }),
     ("settings", |ui| {
         WINDOW.set(Window::Settings);
-        ui.0.borrow_mut().microphones = recordy_engine::audio::microphones();
+        let microphone = |name: &str| Microphone { id: name.into(), name: name.into() };
+        ui.0.borrow_mut().microphones = vec![microphone("Desk microphone"), microphone("Headset")];
     }),
     ("ready", |ui| frame(ui, Phase::Ready)),
     ("drawing", |ui| {
@@ -72,9 +82,10 @@ fn list(ui: &mut Ui, edit: bool) {
     m.library.loaded = true;
     if let Some(longest) = m.library.videos.iter().filter(|v| !v.info.sounds.is_empty()).max_by(|a, b| a.info.seconds.total_cmp(&b.info.seconds)).map(|v| v.path.clone()) {
         m.open(&longest);
-        let track = m.library.opened.as_ref().and_then(|o| o.lanes[1]);
-        if let (Some(o), Some(track)) = (&mut m.library.opened, track) {
-            o.waves[1] = recordy_engine::peaks(&longest, track, o.seconds, crate::model::WAVE).ok();
+        if let Some(o) = &mut m.library.opened {
+            for (wave, track) in o.waves.iter_mut().zip(o.lanes) {
+                *wave = track.and_then(|t| recordy_engine::peaks(&longest, t, o.seconds, crate::model::WAVE).ok());
+            }
             if edit {
                 o.edit.cut(o.seconds * 0.12, o.seconds * 0.26);
                 o.edit.speed = 1.5;
@@ -88,6 +99,12 @@ pub fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     match WINDOW.get() {
         Window::Library => ui::library::view(ui, cx),
         Window::Settings => ui::preferences::view(ui, cx),
-        Window::Frame => el().w_full().h_full().fill(rgb(0x8DB5B3)).child(ui::ink::view(ui, cx).absolute(0.0, 0.0)).child(ui::frame::view(ui, cx).absolute(0.0, 0.0)),
+        Window::Frame => {
+            let mut desktop = el().w_full().h_full().fill(rgb(0x8DB5B3));
+            if let Some(pixels) = BACKDROP.with(|b| (**b).clone()) {
+                desktop = desktop.pixels_fit(&pixels, SurfaceFit::Fill);
+            }
+            desktop.child(ui::ink::view(ui, cx).absolute(0.0, 0.0)).child(ui::frame::view(ui, cx).absolute(0.0, 0.0))
+        }
     }
 }
