@@ -65,6 +65,13 @@ pub fn panel(area: Rect, screen: [f32; 2], size: [f32; 2]) -> [f32; 2] {
     [middle.round(), top.round()]
 }
 
+/// The same while the mouse moves the frame that was at `from`. The panel stays on its side of
+/// the frame, so that it does not jump away from the mouse that holds it.
+pub fn panel_on_the_move(from: Rect, area: Rect, screen: [f32; 2], size: [f32; 2]) -> [f32; 2] {
+    let ([middle, _], [_, top]) = (panel(area, screen, size), panel(from, screen, size));
+    [middle, (top + area[1] - from[1]).clamp(8.0, (screen[1] - size[1] - 8.0).max(8.0)).round()]
+}
+
 /// The frame in the desktop's real pixels.
 pub fn pixels(area: Rect, origin: (i32, i32), scale: f32) -> recordy_engine::Area {
     let px = |v: f32| (v * scale).round() as i32;
@@ -80,6 +87,19 @@ pub fn pixels(area: Rect, origin: (i32, i32), scale: f32) -> recordy_engine::Are
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moving_panel_keeps_its_side_of_the_frame() {
+        let (screen, size) = ([1440.0, 900.0], [620.0, 56.0]);
+        let from = [240.0, 150.0, 960.0, 540.0];
+        // Where nothing is in the way, it is the usual place.
+        let near = [200.0, 180.0, 960.0, 540.0];
+        assert_eq!(panel_on_the_move(from, near, screen, size), panel(near, screen, size));
+        // At the bottom the usual place is over the frame. A held panel waits at the edge.
+        let low = [240.0, 360.0, 960.0, 540.0];
+        assert!(panel(low, screen, size)[1] < low[1]);
+        assert_eq!(panel_on_the_move(from, low, screen, size)[1], 900.0 - 56.0 - 8.0);
+    }
 
     const SCREEN: [f32; 2] = [1920.0, 1080.0];
 

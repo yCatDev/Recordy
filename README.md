@@ -2,7 +2,7 @@
 
 A small screen recorder for Windows. It records one area of the screen and makes a small MP4 that is ready to paste into a chat.
 
-- **One frame, one panel.** Start Recordy, and the frame is on the screen. Press F9 to record, and F9 again to stop.
+- **One frame, one panel.** Start Recordy, and the frame is on the screen. Drag its corners to resize it, and its sides or the panel to move it. Press F9 to record, and F9 again to stop.
 - **Two files.** The original stays in a folder of your choice. A web copy, 4 to 5 times smaller in our tests, is made at once and lands in the clipboard.
 - **Hardware encoding.** Capture, encoding and export stay on the NVIDIA graphics card (NVENC). There is no FFmpeg inside.
 - **Drawing.** A pen, an arrow and a box, right over what you record.

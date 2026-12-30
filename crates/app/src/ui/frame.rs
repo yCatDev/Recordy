@@ -63,7 +63,12 @@ fn dim(m: &Model) -> Vec<El> {
 
 fn grip(key: &'static str, grip: Grip, at: [f32; 4], cursor: Cursor) -> El {
     let [x, y, w, h] = at;
-    el().key(key).absolute(x, y).size(w, h).hit().cursor(cursor).instant_changes().on_drag(move |ui: &mut Ui, d, tx| {
+    pull(el().key(key).absolute(x, y).size(w, h).hit().cursor(cursor).instant_changes(), grip)
+}
+
+/// Lets the mouse move or resize the frame by this element.
+fn pull(element: El, grip: Grip) -> El {
+    element.on_drag(move |ui: &mut Ui, d, tx| {
         tx.instant();
         let mut m = ui.0.borrow_mut();
         match d.phase {
@@ -133,7 +138,10 @@ const WIDEST: f32 = 620.0;
 fn panels(m: &Model) -> El {
     let drawing = m.ink.on && matches!(m.phase, Phase::Ready | Phase::Live { .. });
     let size = [WIDEST, if drawing { 120.0 } else { 56.0 }];
-    let [middle, top] = geometry::panel(m.area, m.screen.size, size);
+    let [middle, top] = match m.held {
+        Some((Grip::Edge, from)) => geometry::panel_on_the_move(from, m.area, m.screen.size, size),
+        _ => geometry::panel(m.area, m.screen.size, size),
+    };
     let mut stack = col().key("panels").absolute(middle - WIDEST / 2.0, top).w(WIDEST).items_center().gap(8.0).instant_changes();
     stack = stack.child(match &m.phase {
         Phase::Ready => controls(m, None),
@@ -154,6 +162,11 @@ fn capsule(key: &'static str) -> El {
     row().key(key).h(56.0).padding(5.0).gap(4.0).items_center().radius(16.0).fill(INK).border(1.0, line()).shadow(12.0, 32.0, INK.alpha(0.5)).hit()
 }
 
+/// Before a recording, a panel also moves the frame: by any place without a button.
+fn handle(m: &Model, panel: El) -> El {
+    if matches!(m.phase, Phase::Ready) { pull(panel.cursor(Cursor::Move), Grip::Edge) } else { panel }
+}
+
 /// A small line under a sound button that shows how loud it is.
 fn level(on: bool, value: f32) -> El {
     // Quiet speech should already move it.
@@ -164,7 +177,7 @@ fn level(on: bool, value: f32) -> El {
 
 fn controls(m: &Model, live: Option<(&Recorder, bool)>) -> El {
     let keys = |a| m.settings.keys.shown(a);
-    let mut bar = capsule("controls");
+    let mut bar = handle(m, capsule("controls"));
     if let Some((recorder, paused)) = live {
         bar = bar.child(pill("stop", "Stop", keys(Action::Record), true, TEXT).on_press(act(|m, _| m.stop())));
         let (name, picture, color) = if paused { ("Resume", &icons::PLAY, AMBER) } else { ("Pause", &icons::PAUSE, TEXT) };
@@ -203,7 +216,7 @@ fn controls(m: &Model, live: Option<(&Recorder, bool)>) -> El {
 }
 
 fn drawing_tools(m: &Model) -> El {
-    let mut bar = capsule("drawing");
+    let mut bar = handle(m, capsule("drawing"));
     for (tool_, key, name, picture) in
         [(Tool::Pen, "pen", "Pen", &icons::PEN), (Tool::Arrow, "arrow", "Arrow", &icons::ARROW), (Tool::Box, "box", "Box", &icons::BOX)]
     {
