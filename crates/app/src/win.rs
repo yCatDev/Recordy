@@ -4,11 +4,11 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, POINT, WAIT_OBJECT_0};
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile};
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcessId, INFINITE, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, IShellLinkW, SHFILEOPSTRUCTW, SHFileOperationW, ShellLink,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId};
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 /// The first Recordy gets `true`, and then `opened` runs each time another one is started. A
@@ -16,7 +16,9 @@ use windows::core::{HSTRING, Interface, PCWSTR, w};
 pub fn first(opened: impl Fn() + Send + 'static) -> bool {
     // SAFETY: the handle stays open for the life of the process, and is used only as an event.
     unsafe {
-        let Ok(event) = CreateEventW(None, false, false, w!("Local\\Recordy.Open")) else { return true };
+        // With settings of its own, a Recordy under test runs beside the real one.
+        let own = std::env::var("RECORDY_HOME").unwrap_or_default().replace('\\', "/");
+        let Ok(event) = CreateEventW(None, false, false, &HSTRING::from(format!("Local\\Recordy.Open{own}"))) else { return true };
         if GetLastError() == ERROR_ALREADY_EXISTS {
             SetEvent(event).ok();
             CloseHandle(event).ok();
@@ -39,6 +41,16 @@ pub fn mouse() -> (i32, i32) {
     // SAFETY: the out pointer lives through the call.
     unsafe { GetCursorPos(&mut at).ok() };
     (at.x, at.y)
+}
+
+/// Whether the user works in one of Recordy's own windows.
+pub fn in_front() -> bool {
+    let mut owner = 0;
+    // SAFETY: the out pointer lives through the call.
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut owner));
+        owner == GetCurrentProcessId()
+    }
 }
 
 /// Opens the Explorer with this file chosen, or a folder.

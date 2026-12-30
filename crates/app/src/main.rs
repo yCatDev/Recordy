@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod geometry;
+mod keys;
 mod model;
 #[cfg(feature = "preview")]
 mod preview;

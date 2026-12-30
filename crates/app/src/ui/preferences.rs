@@ -3,7 +3,7 @@
 use super::{BODY, HEADING, INK, KEY, MUTED, RAISED, RED, SMALL, STRONG, TEXT, Ui, WHITE, act, line};
 use crate::model::Model;
 use crate::store::{Action, Size};
-use rune::{Color, Cursor, Cx, El, FileDialogOptions, Key, KeyEvent, Mods, SharedWindowSpec, Tx, col, el, row, text};
+use rune::{Color, Cursor, Cx, El, FileDialogOptions, Key, KeyEvent, SharedWindowSpec, Tx, col, el, row, text};
 use std::path::Path;
 
 pub const SIZE: (f32, f32) = (560.0, 780.0);
@@ -13,9 +13,7 @@ pub fn open(m: &mut Model) {
     m.find_microphones();
     if let Some(h) = &m.handles {
         h.app.open_shared_window(SharedWindowSpec::new("settings", "Recordy settings", SIZE, view).on_key(on_key).on_close(|ui: &mut Ui, _: &mut Tx| {
-            let mut m = ui.0.borrow_mut();
-            m.binding = None;
-            m.bind_keys();
+            ui.0.borrow_mut().wait_for_key(None);
         }));
     }
 }
@@ -39,6 +37,9 @@ pub fn view(ui: &Ui, _: &mut Cx<Ui>) -> El {
             .child(text(size.name()).font(STRONG).color(if on { INK } else { TEXT }))
     });
     let mut keys = col().w_full().gap(6.0).children(Action::ALL.into_iter().map(|a| key_row(&m, a)));
+    for shared in m.shared_keys() {
+        keys = keys.child(text(format!("Another program uses {shared} too. Recordy gets it first.")).font(SMALL).color(MUTED).wrap());
+    }
     if let Some(e) = &m.key_error {
         keys = keys.child(text(e.clone()).font(SMALL).color(RED).wrap());
     }
@@ -155,9 +156,8 @@ fn key_row(m: &Model, action: Action) -> El {
             .hover(WHITE.alpha(0.1))
             .cursor(Cursor::Pointer)
             .on_press(act(move |m, _| {
-                m.binding = if m.binding == Some(action) { None } else { Some(action) };
-                m.key_error = None;
-                m.bind_keys();
+                let next = if m.binding == Some(action) { None } else { Some(action) };
+                m.wait_for_key(next);
             }))
             .child(text(words).font(KEY).color(TEXT)),
     )
@@ -182,56 +182,15 @@ fn switch(key: &'static str, name: &'static str, on: bool, flip: fn(&mut Model))
         .child(track)
 }
 
+/// Takes every key while the settings wait for one. The keys that can be chosen do not come
+/// here: the model hears them first.
 fn on_key(ui: &mut Ui, event: &KeyEvent, _: &mut Tx) -> bool {
     let mut m = ui.0.borrow_mut();
-    let Some(action) = m.binding else { return false };
+    if m.binding.is_none() {
+        return false;
+    }
     if event.key == Key::Escape {
-        m.binding = None;
-        m.bind_keys();
-        return true;
+        m.wait_for_key(None);
     }
-    let Some(keys) = accelerator(&event.key, event.mods) else { return true };
-    m.bind(action, keys);
-    drop(m);
-    ui.refresh();
     true
-}
-
-/// The key that was pressed, as text for Windows. A key that types needs Ctrl or Alt with it,
-/// or it could not be typed any more.
-fn accelerator(key: &Key, mods: Mods) -> Option<String> {
-    let (name, types) = match key {
-        Key::Function(n) => (format!("f{n}"), false),
-        Key::Command(c) if c.is_ascii_alphanumeric() => (c.to_string(), true),
-        Key::Text(t) if t.len() == 1 && t.chars().all(|c| c.is_ascii_alphanumeric()) => (t.to_lowercase(), true),
-        Key::Insert => ("insert".into(), false),
-        Key::Pause => ("pause".into(), false),
-        Key::PrintScreen => ("printscreen".into(), false),
-        _ => return None,
-    };
-    let control = mods.ctrl || mods.cmd;
-    if types && !control && !mods.alt {
-        return None;
-    }
-    let mut out = String::new();
-    for (on, word) in [(control, "ctrl+"), (mods.alt, "alt+"), (mods.shift, "shift+")] {
-        if on {
-            out.push_str(word);
-        }
-    }
-    let keys = out + &name;
-    keys.parse::<rune::Shortcut>().is_ok().then_some(keys)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_letter_alone_is_not_a_key_for_every_program() {
-        assert_eq!(accelerator(&Key::Text("r".into()), Mods::default()), None);
-        assert_eq!(accelerator(&Key::Function(9), Mods::default()).as_deref(), Some("f9"));
-        let mods = Mods { cmd: true, shift: true, ..Mods::default() };
-        assert_eq!(accelerator(&Key::Command('r'), mods).as_deref(), Some("ctrl+shift+r"));
-    }
 }

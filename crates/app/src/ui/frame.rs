@@ -249,9 +249,10 @@ fn drawing_tools(m: &Model) -> El {
                 .on_press(act(move |m, _| m.ink.color = i)),
         );
     }
+    let name = |action: Action| format!("{} ({})", action.name(), m.settings.keys.shown(action));
     bar.child(divider())
-        .child(tool("undo", "Undo", &icons::UNDO, TEXT).on_press(act(|m, _| m.undo_stroke())))
-        .child(tool("clear", "Clear drawing", &icons::TRASH, TEXT).on_press(act(|m, _| m.clear_ink())))
+        .child(tool("undo", name(Action::Undo), &icons::UNDO, TEXT).on_press(act(|m, _| m.press(Action::Undo))))
+        .child(tool("clear", name(Action::Clear), &icons::TRASH, TEXT).on_press(act(|m, _| m.press(Action::Clear))))
 }
 
 fn two_lines(first: impl Into<String>, second: impl Into<String>) -> El {

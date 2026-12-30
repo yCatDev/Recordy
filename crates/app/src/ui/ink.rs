@@ -9,7 +9,7 @@ const WIDTH: f32 = 5.0;
 pub fn view(ui: &Ui, _: &mut Cx<Ui>) -> El {
     let m = ui.0.borrow();
     let [x, y, w, h] = m.area;
-    let shape = m.ink.strokes.iter().fold(Shape::new(), add);
+    let shape = m.ink.strokes().fold(Shape::new(), add);
     let mut paper = canvas(shape).key("paper").absolute(x, y).size(w, h).clip_rounded(0.0).instant_changes();
     if m.ink.on {
         paper = paper.hit().cursor(Cursor::Crosshair).on_drag(|ui: &mut Ui, d, tx| {
@@ -17,8 +17,12 @@ pub fn view(ui: &Ui, _: &mut Cx<Ui>) -> El {
             let at = [d.x.clamp(0.0, d.w), d.y.clamp(0.0, d.h)];
             let mut m = ui.0.borrow_mut();
             match d.phase {
-                Phase::Down => m.start_stroke(at),
-                Phase::Move | Phase::Up => m.draw(at),
+                Phase::Down => m.ink.start(at),
+                Phase::Move => m.ink.draw(at),
+                Phase::Up => {
+                    m.ink.draw(at);
+                    m.ink.finish();
+                }
             }
         });
     }

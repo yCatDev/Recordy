@@ -74,17 +74,24 @@ pub enum Action {
     Record,
     Pause,
     Draw,
+    Undo,
+    Redo,
+    Clear,
     Open,
 }
 
 impl Action {
-    pub const ALL: [Action; 4] = [Action::Record, Action::Pause, Action::Draw, Action::Open];
+    pub const ALL: [Action; 7] =
+        [Action::Record, Action::Pause, Action::Draw, Action::Undo, Action::Redo, Action::Clear, Action::Open];
 
     pub fn name(self) -> &'static str {
         match self {
             Action::Record => "Record and stop",
             Action::Pause => "Pause and resume",
             Action::Draw => "Draw on screen",
+            Action::Undo => "Undo drawing",
+            Action::Redo => "Redo drawing",
+            Action::Clear => "Clear drawing",
             Action::Open => "Open Recordy",
         }
     }
@@ -96,12 +103,23 @@ pub struct Keys {
     pub record: String,
     pub pause: String,
     pub draw: String,
+    pub undo: String,
+    pub redo: String,
+    pub clear: String,
     pub open: String,
 }
 
 impl Default for Keys {
     fn default() -> Self {
-        Self { record: "f9".into(), pause: "f10".into(), draw: "f8".into(), open: "ctrl+shift+r".into() }
+        Self {
+            record: "f9".into(),
+            pause: "f10".into(),
+            draw: "f8".into(),
+            undo: "ctrl+z".into(),
+            redo: "ctrl+y".into(),
+            clear: "shift+f8".into(),
+            open: "ctrl+shift+r".into(),
+        }
     }
 }
 
@@ -111,6 +129,9 @@ impl Keys {
             Action::Record => &self.record,
             Action::Pause => &self.pause,
             Action::Draw => &self.draw,
+            Action::Undo => &self.undo,
+            Action::Redo => &self.redo,
+            Action::Clear => &self.clear,
             Action::Open => &self.open,
         }
     }
@@ -120,6 +141,9 @@ impl Keys {
             Action::Record => &mut self.record,
             Action::Pause => &mut self.pause,
             Action::Draw => &mut self.draw,
+            Action::Undo => &mut self.undo,
+            Action::Redo => &mut self.redo,
+            Action::Clear => &mut self.clear,
             Action::Open => &mut self.open,
         } = keys;
     }
@@ -127,6 +151,9 @@ impl Keys {
     /// The key as people write it: `Ctrl+Shift+R`.
     pub fn shown(&self, action: Action) -> String {
         let part = |p: &str| {
+            if p == "printscreen" {
+                return "PrintScreen".into();
+            }
             let mut chars = p.chars();
             chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
         };
@@ -279,6 +306,11 @@ mod tests {
         assert!(!partial.copy && partial.voice);
         assert_eq!(s.keys.shown(Action::Record), "Ctrl+F9");
         assert_eq!(s.keys.shown(Action::Open), "Ctrl+Shift+R");
+        s.keys.set(Action::Open, "shift+printscreen".into());
+        assert_eq!(s.keys.shown(Action::Open), "Shift+PrintScreen");
+        // The file of a version that had fewer keys.
+        let old: Settings = serde_json::from_str(r#"{"keys":{"record":"f9","open":"shift+f11"}}"#).unwrap();
+        assert_eq!((old.keys.get(Action::Open), old.keys.get(Action::Undo)), ("shift+f11", "ctrl+z"));
     }
 
     #[test]

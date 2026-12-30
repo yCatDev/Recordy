@@ -52,8 +52,8 @@ pub const SCENES: &[(&str, fn(&mut Ui))] = &[
         let mut m = ui.0.borrow_mut();
         m.ink.on = true;
         m.ink.tool = Tool::Arrow;
-        let stroke = |tool, color, points: &[[f32; 2]]| Stroke { tool, color: rgb(color), points: points.to_vec() };
-        m.ink.strokes = vec![
+        let stroke = |tool, color, points: &[[f32; 2]]| Some(Stroke { tool, color: rgb(color), points: points.to_vec() });
+        m.ink.steps = vec![
             stroke(Tool::Arrow, 0xFF5445, &[[80.0, 80.0], [300.0, 220.0]]),
             stroke(Tool::Box, 0xFFD23F, &[[400.0, 100.0], [560.0, 240.0]]),
             stroke(Tool::Pen, 0x3D8BFF, &[[100.0, 300.0], [160.0, 260.0], [220.0, 320.0], [280.0, 270.0]]),

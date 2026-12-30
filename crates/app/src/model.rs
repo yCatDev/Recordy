@@ -1,6 +1,7 @@
 //! The state that every window shows, and what the user can do with it.
 
 use crate::geometry::{self, Grip, Rect};
+use crate::keys::{self, Hook};
 use crate::store::{Action, Edits, Settings, Size};
 use crate::ui::Ui;
 use crate::videos::{self, Row, Video};
@@ -14,7 +15,7 @@ use rune::{
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// What the panel shows.
 pub enum Phase {
@@ -48,7 +49,73 @@ pub struct Ink {
     pub on: bool,
     pub tool: Tool,
     pub color: usize,
-    pub strokes: Vec<Stroke>,
+    /// What the user did, in order: a stroke, or `None` where everything was cleared.
+    pub steps: Vec<Option<Stroke>>,
+    undone: Vec<Option<Stroke>>,
+    /// Whether the mouse is drawing the last stroke now.
+    drawing: bool,
+}
+
+impl Ink {
+    /// The strokes that can be seen.
+    pub fn strokes(&self) -> impl Iterator<Item = &Stroke> {
+        self.steps.rsplit(Option::is_none).next().unwrap_or_default().iter().flatten()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.strokes().next().is_none()
+    }
+
+    fn step(&mut self, step: Option<Stroke>) {
+        self.undone.clear();
+        self.steps.push(step);
+    }
+
+    pub fn start(&mut self, at: [f32; 2]) {
+        let color = crate::ui::rgb(INKS[self.color].1);
+        self.step(Some(Stroke { tool: self.tool, color, points: vec![at] }));
+        self.drawing = true;
+    }
+
+    pub fn draw(&mut self, at: [f32; 2]) {
+        // Undo may have taken the stroke away from under the mouse.
+        if let Some(Some(stroke)) = self.steps.last_mut().filter(|_| self.drawing) {
+            if stroke.tool != Tool::Pen {
+                stroke.points.truncate(1);
+            }
+            stroke.points.push(at);
+        }
+    }
+
+    pub fn finish(&mut self) {
+        self.drawing = false;
+    }
+
+    fn undo(&mut self) {
+        self.finish();
+        self.undone.extend(self.steps.pop());
+    }
+
+    fn redo(&mut self) {
+        self.finish();
+        self.steps.extend(self.undone.pop());
+    }
+
+    /// Clears the screen. Undo brings the strokes back.
+    fn clear(&mut self) {
+        self.finish();
+        if !self.is_empty() {
+            self.step(None);
+        }
+    }
+
+    /// Stops drawing and forgets everything.
+    fn end(&mut self) {
+        self.on = false;
+        self.finish();
+        self.steps.clear();
+        self.undone.clear();
+    }
 }
 
 /// The display that the frame is on.
@@ -111,7 +178,13 @@ pub struct Model {
     pub key_error: Option<String>,
     pub autostart: bool,
     pub handles: Option<Handles>,
-    keys: Vec<ShortcutId>,
+    /// The keys that Windows gives to Recordy.
+    keys: Vec<(Action, String, ShortcutId)>,
+    /// The keys that another program has. The hook takes them before it.
+    taken: Arc<Mutex<Vec<(Action, String)>>>,
+    taker: Option<Hook>,
+    /// Hears the new key that the settings wait for.
+    listener: Option<Hook>,
 }
 
 pub const INKS: [(&str, u32); 4] = [("Red", 0xFF5445), ("Yellow", 0xFFD23F), ("Blue", 0x3D8BFF), ("White", 0xFFFFFF)];
@@ -130,7 +203,7 @@ impl Model {
             phase: Phase::Ready,
             shown: false,
             held: None,
-            ink: Ink { on: false, tool: Tool::default(), color: 0, strokes: Vec::new() },
+            ink: Ink { on: false, tool: Tool::default(), color: 0, steps: Vec::new(), undone: Vec::new(), drawing: false },
             library: Library { videos: Vec::new(), rows: Vec::new(), pictures: HashMap::new(), opened: None, loaded: false, timeline: 0.0 },
             microphones: Vec::new(),
             binding: None,
@@ -138,6 +211,9 @@ impl Model {
             autostart: false,
             handles: None,
             keys: Vec::new(),
+            taken: Arc::default(),
+            taker: None,
+            listener: None,
         }
     }
 
@@ -188,8 +264,7 @@ impl Model {
             return;
         }
         self.shown = false;
-        self.ink.on = false;
-        self.ink.strokes.clear();
+        self.ink.end();
         if let Some(handles) = &self.handles {
             handles.frame.hide();
         }
@@ -221,7 +296,9 @@ impl Model {
     pub fn toggle_ink(&mut self) {
         if self.shown && matches!(self.phase, Phase::Ready | Phase::Live { .. }) {
             self.ink.on = !self.ink.on;
+            self.ink.finish();
             self.place_ink();
+            self.bind_keys();
         }
     }
 
@@ -229,35 +306,11 @@ impl Model {
     pub fn place_ink(&self) {
         let Some(handles) = &self.handles else { return };
         handles.ink.set_input(if self.ink.on { OverlayInput::Regions } else { OverlayInput::None });
-        if self.shown && (self.ink.on || !self.ink.strokes.is_empty()) {
+        if self.shown && (self.ink.on || !self.ink.is_empty()) {
             handles.ink.show();
         } else {
             handles.ink.hide();
         }
-    }
-
-    pub fn start_stroke(&mut self, at: [f32; 2]) {
-        let color = crate::ui::rgb(INKS[self.ink.color].1);
-        self.ink.strokes.push(Stroke { tool: self.ink.tool, color, points: vec![at] });
-    }
-
-    pub fn draw(&mut self, at: [f32; 2]) {
-        if let Some(stroke) = self.ink.strokes.last_mut() {
-            if stroke.tool != Tool::Pen {
-                stroke.points.truncate(1);
-            }
-            stroke.points.push(at);
-        }
-    }
-
-    pub fn undo_stroke(&mut self) {
-        self.ink.strokes.pop();
-        self.place_ink();
-    }
-
-    pub fn clear_ink(&mut self) {
-        self.ink.strokes.clear();
-        self.place_ink();
     }
 
     // --- recording -------------------------------------------------------------------------
@@ -338,9 +391,9 @@ impl Model {
                 return;
             }
         };
-        self.ink.on = false;
-        self.ink.strokes.clear();
+        self.ink.end();
         self.place_ink();
+        self.bind_keys();
         self.work(
             move || recorder.stop().map_err(|e| e.to_string()),
             move |m, answer, _| match answer {
@@ -617,7 +670,7 @@ impl Model {
 
     /// Gives an action a new key, or says why it cannot.
     pub fn bind(&mut self, action: Action, keys: String) {
-        self.binding = None;
+        self.wait_for_key(None);
         let taken = Action::ALL.into_iter().find(|a| *a != action && self.settings.keys.get(*a) == keys);
         if taken.is_none() {
             self.settings.keys.set(action, keys);
@@ -629,36 +682,101 @@ impl Model {
         }
     }
 
-    /// Takes the keys from Windows. The recording keys are taken only while the frame is
-    /// there, so other programs keep them the rest of the time.
+    /// Waits for a new key for an action, or stops waiting.
+    pub fn wait_for_key(&mut self, action: Option<Action>) {
+        self.binding = action;
+        self.key_error = None;
+        self.listener = None;
+        let (Some(handles), Some(action)) = (&self.handles, action) else { return };
+        let app = handles.app.clone();
+        self.listener = Hook::new(move |keys, down| {
+            if down {
+                return win::in_front();
+            }
+            // Only when the key is up again, or holding it would already use it.
+            let keys = keys.to_string();
+            app.update(move |ui, _| {
+                let mut m = ui.0.borrow_mut();
+                if m.binding == Some(action) {
+                    m.bind(action, keys);
+                }
+                drop(m);
+                ui.refresh();
+            });
+            true
+        });
+    }
+
+    /// Whether an action can be used now. Other programs keep its key the rest of the time.
+    fn needs_key(&self, action: Action) -> bool {
+        match action {
+            Action::Open => true,
+            Action::Undo | Action::Redo => self.shown && self.ink.on,
+            Action::Record | Action::Pause | Action::Draw | Action::Clear => self.shown,
+        }
+    }
+
+    /// Takes the keys that are needed now, and gives back the others.
     pub fn bind_keys(&mut self) {
         let Some(handles) = &self.handles else { return };
-        for id in self.keys.drain(..) {
-            handles.app.unregister_shortcut(id).ok();
-        }
+        let app = &handles.app;
+        let needed: Vec<_> = Action::ALL.into_iter().filter(|a| self.needs_key(*a)).map(|a| (a, self.settings.keys.get(a).to_string())).collect();
+        self.keys.retain(|(action, keys, id)| {
+            let keep = needed.iter().any(|n| n.0 == *action && n.1 == *keys);
+            if !keep {
+                app.unregister_shortcut(*id).ok();
+            }
+            keep
+        });
         self.key_error = None;
-        if self.binding.is_some() {
-            return;
-        }
-        for action in Action::ALL {
-            if action != Action::Open && !self.shown {
+        let mut taken = Vec::new();
+        for (action, keys) in needed {
+            if self.keys.iter().any(|k| k.0 == action) {
                 continue;
             }
-            let bound = self.settings.keys.get(action).parse::<rune::Shortcut>().and_then(|keys| {
-                handles.app.register_shortcut(keys, move |ui, _| {
+            let bound = keys.parse::<rune::Shortcut>().and_then(|keys| {
+                app.register_shortcut(keys, move |ui, _| {
                     ui.0.borrow_mut().press(action);
                     ui.refresh();
                 })
             });
             match bound {
-                Ok(id) => self.keys.push(id),
+                Ok(id) => self.keys.push((action, keys, id)),
+                Err(_) if keys::can_hear(&keys) => taken.push((action, keys)),
                 Err(e) => {
-                    let keys = self.settings.keys.shown(action);
                     eprintln!("recordy: {keys}: {e}");
-                    self.key_error = Some(format!("Windows did not give Recordy the key {keys}. Another program may use it."));
+                    self.key_error = Some(format!("Windows did not give Recordy the key {}.", self.settings.keys.shown(action)));
                 }
             }
         }
+        let any = !taken.is_empty();
+        *self.taken.lock().unwrap() = taken;
+        if !any {
+            self.taker = None;
+        } else if self.taker.is_none() {
+            let (app, taken) = (app.clone(), self.taken.clone());
+            self.taker = Hook::new(move |keys, down| {
+                let Some(action) = taken.lock().unwrap().iter().find(|t| t.1 == keys).map(|t| t.0) else { return false };
+                if down {
+                    app.update(move |ui, _| {
+                        ui.0.borrow_mut().press(action);
+                        ui.refresh();
+                    });
+                }
+                true
+            });
+            if self.taker.is_none() {
+                self.key_error = Some("Another program uses one of these keys, and Windows did not let Recordy have it.".into());
+            }
+        }
+    }
+
+    /// The keys, as people write them, that another program has asked for too.
+    pub fn shared_keys(&self) -> Vec<String> {
+        if self.taker.is_none() {
+            return Vec::new();
+        }
+        self.taken.lock().unwrap().iter().map(|t| self.settings.keys.shown(t.0)).collect()
     }
 
     pub fn press(&mut self, action: Action) {
@@ -666,7 +784,13 @@ impl Model {
             Action::Record => self.record_key(),
             Action::Pause => self.toggle_pause(),
             Action::Draw => self.toggle_ink(),
+            Action::Undo => self.ink.undo(),
+            Action::Redo => self.ink.redo(),
+            Action::Clear => self.ink.clear(),
             Action::Open => self.show_frame(),
+        }
+        if matches!(action, Action::Undo | Action::Redo | Action::Clear) {
+            self.place_ink();
         }
     }
 }
@@ -729,4 +853,64 @@ fn make_copy(from: &Path, to: &Path, edit: &Edit, size: Size, progress: &Progres
 
 fn copy_file(tx: &mut Tx, path: &Path) {
     tx.copy_rich(ClipboardContent::default().with_files([path.to_path_buf()]));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ink() -> Ink {
+        Ink { on: true, tool: Tool::Pen, color: 0, steps: Vec::new(), undone: Vec::new(), drawing: false }
+    }
+
+    fn stroke(ink: &mut Ink, x: f32) {
+        ink.start([x, 0.0]);
+        ink.draw([x, 1.0]);
+        ink.finish();
+    }
+
+    fn seen(ink: &Ink) -> Vec<f32> {
+        ink.strokes().map(|s| s.points[0][0]).collect()
+    }
+
+    #[test]
+    fn undo_and_redo_walk_through_strokes_and_clearing() {
+        let mut ink = ink();
+        stroke(&mut ink, 1.0);
+        stroke(&mut ink, 2.0);
+        ink.clear();
+        ink.clear();
+        assert!(ink.is_empty());
+        stroke(&mut ink, 3.0);
+        assert_eq!(seen(&ink), [3.0]);
+        ink.undo();
+        assert!(ink.is_empty());
+        ink.undo();
+        assert_eq!(seen(&ink), [1.0, 2.0]);
+        ink.undo();
+        assert_eq!(seen(&ink), [1.0]);
+        for _ in 0..5 {
+            ink.redo();
+        }
+        assert_eq!(seen(&ink), [3.0]);
+        for _ in 0..9 {
+            ink.undo();
+        }
+        assert!(ink.is_empty());
+        stroke(&mut ink, 4.0);
+        ink.redo();
+        assert_eq!(seen(&ink), [4.0], "a new stroke leaves nothing to redo");
+    }
+
+    #[test]
+    fn undo_under_a_moving_mouse_does_not_change_the_stroke_before() {
+        let mut ink = ink();
+        stroke(&mut ink, 1.0);
+        ink.start([2.0, 0.0]);
+        ink.undo();
+        ink.draw([9.0, 9.0]);
+        ink.finish();
+        assert_eq!(seen(&ink), [1.0]);
+        assert_eq!(ink.strokes().next().unwrap().points.len(), 2);
+    }
 }

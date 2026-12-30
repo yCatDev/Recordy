@@ -35,8 +35,12 @@ cargo build --release
 | F9 | Records and stops | While the frame is open |
 | F10 | Pauses and resumes | While recording |
 | F8 | Starts and stops drawing | While the frame is open |
+| Ctrl+Z, Ctrl+Y | Undoes and redoes drawing, clearing included | While drawing |
+| Shift+F8 | Clears the drawing | While the frame is open |
 
-You can change all of them in the settings. In the list of videos, Space plays, the arrows jump by 5 seconds (1 with Shift), Delete cuts the selected part, and Ctrl+C copies the web file.
+You can change all of them in the settings. A key that another program uses too, such as Shift+PrintScreen of a screenshot program, goes to Recordy first.
+
+In the list of videos, Space plays, the arrows jump by 5 seconds (1 with Shift), Delete cuts the selected part, and Ctrl+C copies the web file.
 
 <img src="docs/settings.png" width="420" alt="The settings: folders, web copy, microphone, keys and behavior">
 
