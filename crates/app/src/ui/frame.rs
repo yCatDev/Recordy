@@ -195,10 +195,16 @@ fn controls(m: &Model, live: Option<(&Recorder, bool)>) -> El {
         let (picture, color) = if on { (pictures[0], TEXT) } else { (pictures[1], MUTED) };
         tool(key, format!("{name} is {state}"), picture, color).child(level(on && live.is_some(), value))
     };
+    let cursor = if m.settings.cursor {
+        tool("cursor", "Mouse cursor is in the video", &icons::MOUSE, TEXT)
+    } else {
+        tool("cursor", "Mouse cursor is not in the video", &icons::MOUSE_OFF, MUTED)
+    };
     bar = bar
         .child(divider())
         .child(switch("voice", "Microphone", voice, [&icons::MICROPHONE, &icons::MICROPHONE_OFF], levels.0).on_press(act(|m, _| m.toggle_voice())))
         .child(switch("sound", "Computer sound", sound, [&icons::SPEAKER, &icons::SPEAKER_OFF], levels.1).on_press(act(|m, _| m.toggle_sound())))
+        .child(cursor.on_press(act(|m, _| m.toggle_cursor())))
         .child(divider());
     let draw = format!("{} ({})", if m.ink.on { "Stop drawing" } else { "Draw on screen" }, keys(Action::Draw));
     let draw = if m.ink.on { tool_on("draw", draw, &icons::PEN) } else { tool("draw", draw, &icons::PEN, TEXT) };

@@ -21,6 +21,8 @@ icons! {
     MICROPHONE_OFF = r#"<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M4 3l16 18"/>"#;
     SPEAKER = r#"<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.2 6.5a8 8 0 0 1 0 11"/>"#;
     SPEAKER_OFF = r#"<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>"#;
+    MOUSE = r#"<path d="M6 3.5l12.5 9.2-5.6.9-3.3 4.9z"/><path d="M13 14l2.8 6"/>"#;
+    MOUSE_OFF = r#"<path d="M6 3.5l12.5 9.2-5.6.9-3.3 4.9z"/><path d="M13 14l2.8 6M20 4.5L4 20.5"/>"#;
     PEN = r#"<path d="M4 20l1-4.5L16.5 4a2.1 2.1 0 0 1 3 0l.5.5a2.1 2.1 0 0 1 0 3L8.5 19z"/><path d="M14.5 6l3.5 3.5"/>"#;
     ARROW = r#"<path d="M5 19L19 5M9.5 5H19v9.5"/>"#;
     BOX = r#"<rect x="4" y="6" width="16" height="12" rx="1.5"/>"#;

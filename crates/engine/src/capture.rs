@@ -63,8 +63,8 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// Starts to capture and waits for the first picture.
-    pub fn start(gpu: &Gpu, area: Area) -> Result<Self> {
+    /// Starts to capture, with or without the mouse cursor, and waits for the first picture.
+    pub fn start(gpu: &Gpu, area: Area, cursor: bool) -> Result<Self> {
         let (monitor, area) = area.on_monitor()?;
         // SAFETY: plain COM and WinRT calls with live objects.
         unsafe {
@@ -81,7 +81,7 @@ impl Capture {
             // Older Windows 10 has no way to turn the yellow border off, and a slower limit.
             session.SetIsBorderRequired(false).ok();
             session.SetMinUpdateInterval(TimeSpan { duration: 10_000 }).ok();
-            session.SetIsCursorCaptureEnabled(true).ok();
+            session.SetIsCursorCaptureEnabled(cursor).ok();
             let mut latest = None;
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: area.width,
@@ -107,6 +107,12 @@ impl Capture {
             }
             Ok(capture)
         }
+    }
+
+    /// Shows or hides the mouse cursor in the pictures from now on.
+    pub fn set_cursor(&self, on: bool) {
+        // Windows 10 1903 and 1909 cannot hide it.
+        self.session.SetIsCursorCaptureEnabled(on).ok();
     }
 
     /// Copies the newest picture into `latest`. `false` when nothing changed on the screen.

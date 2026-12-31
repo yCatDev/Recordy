@@ -28,6 +28,8 @@ pub struct Options {
     pub microphone: Option<String>,
     pub voice: bool,
     pub sound: bool,
+    /// Whether the mouse cursor is in the picture.
+    pub cursor: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +46,7 @@ struct Shared {
     sound: Source,
     /// Whether each source was ever on. A track that never had sound is left out of the file.
     had: [AtomicBool; 2],
+    cursor: AtomicBool,
     failure: Mutex<Option<Error>>,
 }
 
@@ -77,6 +80,7 @@ impl Recorder {
             voice: Source::open(Device::Microphone(options.microphone.clone()), options.voice),
             sound: Source::open(Device::Computer, options.sound),
             had: [AtomicBool::new(options.voice), AtomicBool::new(options.sound)],
+            cursor: AtomicBool::new(options.cursor),
             failure: Mutex::default(),
         });
         let (pieces, written) = channel();
@@ -160,6 +164,10 @@ impl Recorder {
         self.shared.sound.set_on(on);
     }
 
+    pub fn set_cursor(&self, on: bool) {
+        self.shared.cursor.store(on, Relaxed);
+    }
+
     /// How loud the voice and the computer are, from 0 to 1.
     pub fn levels(&self) -> (f32, f32) {
         (self.shared.voice.level(), self.shared.sound.level())
@@ -205,7 +213,8 @@ type Started = Result<(u32, u32, Vec<u8>, Vec<u8>)>;
 
 fn record_picture(shared: &Shared, area: Area, out: &Sender<Piece>, ready: &Sender<Started>) -> Result<()> {
     let gpu = Gpu::open()?;
-    let capture = Capture::start(&gpu, area)?;
+    let mut cursor = shared.cursor.load(Relaxed);
+    let capture = Capture::start(&gpu, area, cursor)?;
     let Area { width, height, .. } = capture.area;
     let mut config = Config::h264(width, height);
     config.color = Some(ColorDescription::BT709);
@@ -227,6 +236,11 @@ fn record_picture(shared: &Shared, area: Area, out: &Sender<Piece>, ready: &Send
     let tick = |t: Duration| (t.as_secs_f64() * f64::from(FPS)) as u64;
     let mut next = 0u64;
     while !shared.stop.load(Relaxed) {
+        let wanted = shared.cursor.load(Relaxed);
+        if wanted != cursor {
+            cursor = wanted;
+            capture.set_cursor(cursor);
+        }
         capture.update(&gpu)?;
         let Some(now) = shared.clock.running() else {
             std::thread::sleep(Duration::from_millis(5));

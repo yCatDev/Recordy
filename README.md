@@ -9,6 +9,7 @@ A small screen recorder for Windows. It records one area of the screen and makes
 - **Work in the background.** You can close the panel, record again or quit while a web copy is being made. A notification tells you when it is ready. If you quit, Recordy finishes the copy first and then closes.
 - **Hardware encoding.** Capture, encoding and export stay on the NVIDIA graphics card (NVENC). There is no FFmpeg inside.
 - **Drawing.** A pen, an arrow and a box, right over what you record.
+- **With or without the mouse cursor.** A button on the panel shows or hides the cursor in the video, also while you record.
 - **Simple editing.** Cut parts out, make the video faster, and mute the voice or the computer's sound. The original never changes.
 
 ![The list of videos and the editor, with one part cut out and another selected](docs/editor.png)

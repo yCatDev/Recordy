@@ -173,6 +173,8 @@ pub struct Settings {
     pub copy: bool,
     pub voice: bool,
     pub sound: bool,
+    /// Whether the mouse cursor is in the video.
+    pub cursor: bool,
     pub area: Option<Rect>,
 }
 
@@ -188,6 +190,7 @@ impl Default for Settings {
             copy: true,
             voice: true,
             sound: false,
+            cursor: true,
             area: None,
         }
     }
@@ -311,6 +314,8 @@ mod tests {
         // The file of a version that had fewer keys.
         let old: Settings = serde_json::from_str(r#"{"keys":{"record":"f9","open":"shift+f11"}}"#).unwrap();
         assert_eq!((old.keys.get(Action::Open), old.keys.get(Action::Undo)), ("shift+f11", "ctrl+z"));
+        // And of one that always recorded the mouse cursor.
+        assert!(old.cursor);
     }
 
     #[test]

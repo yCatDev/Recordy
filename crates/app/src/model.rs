@@ -360,14 +360,14 @@ impl Model {
         self.phase = Phase::Starting;
         self.held = None;
         let s = &self.settings;
-        let (folder, voice, sound) = (s.originals.clone(), s.voice, s.sound);
+        let (folder, voice, sound, cursor) = (s.originals.clone(), s.voice, s.sound, s.cursor);
         let microphone = s.microphone.as_ref().map(|m| m.0.clone());
         let area = geometry::pixels(self.area, self.screen.origin, self.screen.scale);
         self.work(
             move || {
                 std::fs::create_dir_all(&folder).map_err(|e| format!("Recordy cannot use the folder {}: {e}", folder.display()))?;
                 let path = videos::new_name(&folder, Local::now());
-                Recorder::start(Options { area, path, microphone, voice, sound }).map_err(|e| e.to_string())
+                Recorder::start(Options { area, path, microphone, voice, sound, cursor }).map_err(|e| e.to_string())
             },
             |m, answer, _| {
                 m.phase = match answer {
@@ -375,6 +375,7 @@ impl Model {
                         // The switches may have moved while it started.
                         recorder.set_voice(m.settings.voice);
                         recorder.set_sound(m.settings.sound);
+                        recorder.set_cursor(m.settings.cursor);
                         Phase::Live { recorder, paused: false }
                     }
                     Err(why) => Phase::Failed { why, original: None },
@@ -407,6 +408,14 @@ impl Model {
         self.settings.sound = !self.settings.sound;
         if let Phase::Live { recorder, .. } = &self.phase {
             recorder.set_sound(self.settings.sound);
+        }
+        self.settings.save();
+    }
+
+    pub fn toggle_cursor(&mut self) {
+        self.settings.cursor = !self.settings.cursor;
+        if let Phase::Live { recorder, .. } = &self.phase {
+            recorder.set_cursor(self.settings.cursor);
         }
         self.settings.save();
     }
